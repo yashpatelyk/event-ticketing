@@ -43,7 +43,7 @@ curl -i -X POST http://localhost:8080/events/demo/seats/A1/hold \
   -d '{"customerId":"alice"}'
 ```
 
-The first request for an available seat returns `201 Created` with its expiration.
+The first request for an available seat returns `201 Created` with a `holdId` and expiration.
 Repeat with `"bob"` within 30 seconds to see `409 Conflict`. Retry after expiration
 and Bob can claim the seat. This first endpoint also returns 409 for a missing
 seat, since the conditional update finds no matching row in either case.
@@ -54,18 +54,22 @@ keeps its data.
 
 ## Step 3: Confirm the hold
 
-Restart the app, take a fresh hold as Alice, and confirm within 30 seconds:
+Restart the app, take a fresh hold as Alice, and copy its `holdId` into the
+confirmation request within 30 seconds.
 
 ```sh
 curl -i -X POST http://localhost:8080/events/demo/seats/A1/confirm \
   -H 'Content-Type: application/json' \
-  -d '{"customerId":"alice"}'
+  -d '{"customerId":"alice","holdId":"REPLACE_WITH_HOLD_UUID"}'
 ```
 
 A successful confirmation returns `200 OK` with `bookedBy`. A different
 customer, an expired hold, or a repeat confirmation gets `409 Conflict`.
 Once booked, the seat cannot be held again through the hold endpoint.
-For this exercise, confirm identifies the active hold by customer and seat.
+Confirmation matches the hold ID as well as the customer and seat. If Alice's
+first hold expires and she takes another, the first ID cannot confirm the new
+hold. Flyway adds the ID in V2 and preserves existing rows. To try the latest
+request format, use a fresh hold so you have the ID returned by the API.
 
 ## Step 4: Check competing holds
 

@@ -14,6 +14,7 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.test.context.ActiveProfiles;
+import tools.jackson.databind.json.JsonMapper;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -62,5 +63,52 @@ class SeatHoldConcurrencyTest {
                 SELECT held_by FROM seats WHERE event_id = 'race' AND seat_label = 'A1'
                 """).query(String.class).single();
         assertThat(storedHolder).isEqualTo(winner);
+    }
+
+    @Test
+    void anOlderHoldCannotConfirmAReplacementHoldForTheSameCustomer() throws Exception {
+        jdbc.sql("INSERT INTO events (event_id, name) VALUES ('retry', 'Retry event')").update();
+        jdbc.sql("INSERT INTO seats (event_id, seat_label) VALUES ('retry', 'A1')").update();
+
+        var json = new JsonMapper();
+        try (var client = HttpClient.newHttpClient()) {
+            var first = post(client, "hold", """
+                    {"customerId":"alice"}
+                    """);
+            assertThat(first.statusCode()).isEqualTo(201);
+            String oldHoldId = json.readTree(first.body()).path("holdId").asText();
+
+            // Expire the first hold without making the test wait 30 seconds.
+            jdbc.sql("""
+                    UPDATE seats SET hold_expires_at = clock_timestamp() - interval '1 second'
+                    WHERE event_id = 'retry' AND seat_label = 'A1'
+                    """).update();
+
+            var replacement = post(client, "hold", """
+                    {"customerId":"alice"}
+                    """);
+            assertThat(replacement.statusCode()).isEqualTo(201);
+            String newHoldId = json.readTree(replacement.body()).path("holdId").asText();
+            assertThat(newHoldId).isNotBlank().isNotEqualTo(oldHoldId);
+
+            String confirmation = """
+                    {"customerId":"alice","holdId":"%s"}
+                    """;
+            assertThat(post(client, "confirm", confirmation.formatted(oldHoldId)).statusCode())
+                    .isEqualTo(409);
+            assertThat(post(client, "confirm", confirmation.formatted(newHoldId)).statusCode())
+                    .isEqualTo(200);
+        }
+    }
+
+    private HttpResponse<String> post(HttpClient client, String action, String body)
+            throws Exception {
+        var request = HttpRequest.newBuilder(
+                        URI.create("http://127.0.0.1:" + port + "/events/retry/seats/A1/" + action))
+                .timeout(Duration.ofSeconds(10))
+                .header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(body))
+                .build();
+        return client.send(request, HttpResponse.BodyHandlers.ofString());
     }
 }
