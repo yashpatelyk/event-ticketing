@@ -1,6 +1,7 @@
 package com.eventticketing;
 
 import java.time.OffsetDateTime;
+import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -12,6 +13,24 @@ class SeatRepository {
 
     SeatRepository(JdbcClient jdbc) {
         this.jdbc = jdbc;
+    }
+
+    List<SeatAvailability> findAvailability(String eventId) {
+        return jdbc.sql("""
+                SELECT seat_label,
+                       CASE
+                           WHEN booked_by IS NOT NULL THEN 'BOOKED'
+                           WHEN hold_expires_at > statement_timestamp() THEN 'HELD'
+                           ELSE 'AVAILABLE'
+                       END AS status
+                FROM seats
+                WHERE event_id = :eventId
+                ORDER BY seat_label
+                """)
+                .param("eventId", eventId)
+                .query((row, rowNumber) -> new SeatAvailability(
+                        row.getString("seat_label"), row.getString("status")))
+                .list();
     }
 
     Optional<Hold> tryHold(String eventId, String seatLabel, String customerId) {
@@ -58,6 +77,8 @@ class SeatRepository {
                 .update();
         return updatedRows == 1;
     }
+
+    record SeatAvailability(String seatLabel, String status) {}
 
     record Hold(UUID id, OffsetDateTime expiresAt) {}
 }

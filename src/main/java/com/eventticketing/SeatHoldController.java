@@ -13,9 +13,11 @@ import org.springframework.web.server.ResponseStatusException;
 @RestController
 class SeatHoldController {
     private final SeatRepository seats;
+    private final SeatAvailabilityService availability;
 
-    SeatHoldController(SeatRepository seats) {
+    SeatHoldController(SeatRepository seats, SeatAvailabilityService availability) {
         this.seats = seats;
+        this.availability = availability;
     }
 
     @PostMapping("/events/{eventId}/seats/{seatLabel}/hold")
@@ -26,6 +28,7 @@ class SeatHoldController {
 
         SeatRepository.Hold hold = seats.tryHold(eventId, seatLabel, customerId)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.CONFLICT, "Seat unavailable"));
+        availability.evict(eventId);
         return new HoldResponse(eventId, seatLabel, customerId, hold.id(), hold.expiresAt());
     }
 
@@ -39,6 +42,7 @@ class SeatHoldController {
         if (!seats.tryConfirm(eventId, seatLabel, customerId, request.holdId())) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "No active hold for this customer");
         }
+        availability.evict(eventId);
         return new BookingResponse(eventId, seatLabel, customerId);
     }
 

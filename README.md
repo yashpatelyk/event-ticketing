@@ -77,3 +77,48 @@ With Docker running, run `./mvnw test`. Testcontainers starts a disposable
 PostgreSQL database and Spring Boot starts the API on a random port. The test
 sends 12 requests for seat A1 and checks that one returns 201, the other 11
 return 409, and the database records the winning customer.
+
+## Step 5: Read seat availability
+
+```sh
+curl -s http://localhost:8080/events/demo/seats
+```
+
+The API returns the seat labels and their status for that event. PostgreSQL
+reports each seat as `BOOKED`, `HELD`, or `AVAILABLE` at the start of the
+query. An expired hold appears as available even when the old hold is still
+stored. An event with no matching seat rows returns an empty list.
+
+This is a snapshot for displaying the seat map. The hold endpoint still checks
+availability in its own update because another customer can claim a seat
+between the read and the hold request.
+
+## Step 6: Cache seat maps in Valkey
+
+```sh
+docker compose up -d --wait
+TICKETING_CACHE_ENABLED=true ./mvnw spring-boot:run
+```
+
+On a cache miss, the GET endpoint queries PostgreSQL and stores the JSON in
+Valkey for 10 seconds. A cache hit returns that JSON.
+If Valkey is unavailable, the GET endpoint falls back to PostgreSQL.
+The app terminal logs the source for each seat-map GET:
+`Seat map served from PostgreSQL for event demo` or
+`Seat map served from Valkey for event demo`.
+
+```sh
+curl -s http://localhost:8080/events/demo/seats
+docker compose exec valkey valkey-cli GET ticketing:seat-map:demo
+docker compose exec valkey valkey-cli TTL ticketing:seat-map:demo
+```
+
+After a successful hold or confirmation, the app deletes that event's cached
+map. Try a GET, take a hold, then immediately GET again. The logs should show
+eviction followed by a read from PostgreSQL. A rejected hold or confirmation
+leaves the cache alone. The 10-second TTL still helps when a hold expires on
+its own or when a read overlaps a write. If eviction fails, the app logs a
+warning and the database change stands. The hold and confirmation endpoints
+always use PostgreSQL.
+The cache is opt-in, so an ordinary `./mvnw spring-boot:run` still reads directly
+from PostgreSQL.
