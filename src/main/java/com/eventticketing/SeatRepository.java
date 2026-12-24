@@ -1,0 +1,54 @@
+package com.eventticketing;
+
+import java.time.OffsetDateTime;
+import java.util.Optional;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.stereotype.Repository;
+
+@Repository
+class SeatRepository {
+    private final JdbcClient jdbc;
+
+    SeatRepository(JdbcClient jdbc) {
+        this.jdbc = jdbc;
+    }
+
+    Optional<OffsetDateTime> tryHold(String eventId, String seatLabel, String customerId) {
+        // Check availability and claim the seat in the same statement.
+        return jdbc.sql("""
+                UPDATE seats
+                SET held_by = :customerId,
+                    hold_expires_at = clock_timestamp() + interval '30 seconds'
+                WHERE event_id = :eventId
+                  AND seat_label = :seatLabel
+                  AND booked_by IS NULL
+                  AND (held_by IS NULL OR hold_expires_at <= clock_timestamp())
+                RETURNING hold_expires_at
+                """)
+                .param("customerId", customerId)
+                .param("eventId", eventId)
+                .param("seatLabel", seatLabel)
+                .query((row, rowNumber) -> row.getObject("hold_expires_at", OffsetDateTime.class))
+                .optional();
+    }
+
+    boolean tryConfirm(String eventId, String seatLabel, String customerId) {
+        // Book the seat and clear the hold together, while the hold is still valid.
+        int updatedRows = jdbc.sql("""
+                UPDATE seats
+                SET booked_by = held_by,
+                    held_by = NULL,
+                    hold_expires_at = NULL
+                WHERE event_id = :eventId
+                  AND seat_label = :seatLabel
+                  AND booked_by IS NULL
+                  AND held_by = :customerId
+                  AND hold_expires_at > clock_timestamp()
+                """)
+                .param("customerId", customerId)
+                .param("eventId", eventId)
+                .param("seatLabel", seatLabel)
+                .update();
+        return updatedRows == 1;
+    }
+}
